@@ -1,0 +1,110 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tcp-http-echo-server.fullname" . }}-test
+  labels:
+    {{- include "tcp-http-echo-server.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+data:
+  test-tcp-http.sh: |
+    #!/bin/sh
+    echo "Testing TCP and HTTP servers..."
+    
+    # Get service name from environment
+    SERVICE_NAME=${SERVICE_NAME:-{{ include "tcp-http-echo-server.fullname" . }}}
+    TCP_PORT=${TCP_PORT:-{{ .Values.service.tcpPort }}}
+    HTTP_PORT=${HTTP_PORT:-{{ .Values.service.httpPort }}}
+    NAMESPACE=${NAMESPACE:-{{ .Release.Namespace }}}
+    
+    echo "Testing against service: $SERVICE_NAME in namespace: $NAMESPACE"
+    echo "TCP port: $TCP_PORT, HTTP port: $HTTP_PORT"
+    
+    # Debug: Show DNS resolution
+    echo "Testing DNS resolution..."
+    nslookup $SERVICE_NAME || echo "DNS lookup failed, trying with namespace..."
+    nslookup $SERVICE_NAME.$NAMESPACE.svc.cluster.local || echo "Full DNS lookup failed"
+    
+    # Test TCP server connectivity
+    echo "Testing TCP server connectivity on port $TCP_PORT:"
+    echo "test message" | nc -w 2 $SERVICE_NAME $TCP_PORT || {
+      echo "Failed with short name, trying full DNS name..."
+      echo "test message" | nc -w 2 $SERVICE_NAME.$NAMESPACE.svc.cluster.local $TCP_PORT || exit 1
+    }
+    
+    # Test HTTP health endpoint
+    echo "Testing HTTP health endpoint on port $HTTP_PORT:"
+    curl -f http://$SERVICE_NAME:$HTTP_PORT/health || {
+      echo "Failed with short name, trying full DNS name..."
+      curl -f http://$SERVICE_NAME.$NAMESPACE.svc.cluster.local:$HTTP_PORT/health || exit 1
+    }
+    
+    # Test HTTP echo endpoint
+    echo "Testing HTTP echo endpoint on port $HTTP_PORT:"
+    curl -f -X POST http://$SERVICE_NAME:$HTTP_PORT/echo \
+      -H "Content-Type: application/json" \
+      -d '{"message": "Hello from Kubernetes!"}' || {
+      echo "Failed with short name, trying full DNS name..."
+      curl -f -X POST http://$SERVICE_NAME.$NAMESPACE.svc.cluster.local:$HTTP_PORT/echo \
+        -H "Content-Type: application/json" \
+        -d '{"message": "Hello from Kubernetes!"}' || exit 1
+    }
+    
+    echo "TCP and HTTP server tests passed!"
+  
+  run-tests.sh: |
+    #!/bin/sh
+    echo "Installing required tools..."
+    
+    # Install curl and netcat
+    apk add --no-cache curl netcat-openbsd
+    
+    echo "Running TCP and HTTP server tests..."
+    
+    # Run TCP and HTTP tests
+    sh /scripts/test-tcp-http.sh
+    
+    echo "All tests passed!"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "tcp-http-echo-server.fullname" . }}-test
+  labels:
+    {{- include "tcp-http-echo-server.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+spec:
+  template:
+    metadata:
+      labels:
+        {{- include "tcp-http-echo-server.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: test
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: test
+        image: alpine:latest
+        command: ["/bin/sh", "/scripts/run-tests.sh"]
+        volumeMounts:
+        - name: test-scripts
+          mountPath: /scripts
+        env:
+        - name: SERVICE_NAME
+          value: {{ include "tcp-http-echo-server.fullname" . }}
+        - name: TCP_PORT
+          value: "{{ .Values.service.tcpPort }}"
+        - name: HTTP_PORT
+          value: "{{ .Values.service.httpPort }}"
+        - name: NAMESPACE
+          value: {{ .Release.Namespace }}
+      volumes:
+      - name: test-scripts
+        configMap:
+          name: {{ include "tcp-http-echo-server.fullname" . }}-test
+          defaultMode: 0755
+      initContainers:
+      - name: wait-for-tcp-service
+        image: busybox:1.35
+        command: ['sh', '-c', 'until nc -z {{ include "tcp-http-echo-server.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local {{ .Values.service.tcpPort }}; do echo waiting for TCP service {{ include "tcp-http-echo-server.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.tcpPort }}; sleep 2; done;']
+      - name: wait-for-http-service
+        image: busybox:1.35
+        command: ['sh', '-c', 'until nc -z {{ include "tcp-http-echo-server.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local {{ .Values.service.httpPort }}; do echo waiting for HTTP service {{ include "tcp-http-echo-server.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.httpPort }}; sleep 2; done;']

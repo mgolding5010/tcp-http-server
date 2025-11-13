@@ -1,0 +1,11 @@
+apiVersion: v2
+name: tcp-http-echo-server
+description: DUAL PORT TCP and HTTP Echo Server
+type: application
+version: 0.1.0
+appVersion: "2.1.1"
+keywords:
+  - tcp
+  - http
+  - echo
+  - server
